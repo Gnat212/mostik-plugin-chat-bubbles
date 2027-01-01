@@ -1,5 +1,5 @@
 use mostik_plugin_api::guest;
-use mostik_plugin_api::look::paint::Color;
+use mostik_plugin_api::look::paint::{Color, contrast};
 use mostik_plugin_api::look::{Align, At, Column, Content, Ink, Item, Mark, Message, Part, Row};
 use mostik_plugin_api::scene::Inks;
 
@@ -91,7 +91,6 @@ fn mostik_takes_the_look() {
 fn the_accent_follows_the_theme_even_when_the_mode_stays_the_same() {
     for mut theme in themes() {
         let [flat, gradient] = [false, true].map(|g| Palette::new(&theme, g));
-        assert_eq!(flat.own.colors, [theme.accent]);
         theme.main = Color::rgb(0x2bac76);
         theme.accent = if theme.dark {
             Color::rgb(0x122f23)
@@ -102,6 +101,52 @@ fn the_accent_follows_the_theme_even_when_the_mode_stays_the_same() {
             let new = Palette::new(&theme, g);
             assert_ne!(old.own, new.own);
             assert_eq!(old.theirs, new.theirs);
+        }
+    }
+}
+
+/// Mostik's seven sidebar themes. Only Dusk also changes the chat's dark background and inks.
+#[test]
+fn neutral_incoming_bubbles_stand_apart_from_every_rendered_outgoing_shade() {
+    let accents = [
+        (0x3f5f96, 0x1f2e49),
+        (0x5e7230, 0x252d13),
+        (0x7750d3, 0x302054),
+        (0x1164a3, 0x172c3c),
+        (0x2bac76, 0x122f23),
+        (0x2d8fd5, 0x172c3b),
+        (0xe8912d, 0x372715),
+    ];
+    for (main, accent) in accents {
+        for mut theme in themes() {
+            theme.main = Color::rgb(main);
+            theme.accent = if theme.dark {
+                if main != 0x3f5f96 {
+                    theme.ground = Color::rgb(0x202326);
+                    theme.surface = Color::rgb(0x2a2d30);
+                    theme.inks = Inks::of([0xd1d2d3, 0xf8f8f8, 0x9a9b9e, 0x4fb3e3, 0xe8912d, 0xf08aa6].map(Color::rgb));
+                }
+                Color::rgb(accent)
+            } else {
+                theme.ground.mix(theme.main, 0.17)
+            };
+            for gradient in [false, true] {
+                let palette = Palette::new(&theme, gradient);
+                let rendered = |g| theme.nearest_shape(g, &[theme.ground]).unwrap();
+                let incoming = rendered(&palette.theirs).colors[0];
+                let [r, g, b] = incoming.0;
+                assert_eq!((r, g), (g, b));
+                assert!(contrast(incoming.0, theme.ground.0) >= 1.08);
+                let outgoing = rendered(&palette.own);
+                if gradient {
+                    assert_eq!(outgoing.colors.len(), 2);
+                    assert_ne!(outgoing.colors[0], outgoing.colors[1]);
+                }
+                for shade in outgoing.shades() {
+                    let ratio = contrast(incoming.0, shade.0);
+                    assert!(ratio >= 1.14, "{main:x} dark={} {shade:?} {ratio}", theme.dark);
+                }
+            }
         }
     }
 }
@@ -128,19 +173,22 @@ fn sides_names_faces_and_checks_follow_the_chat_and_receipt() {
     for left in [false, true] {
         let look = layout(left);
         assert_eq!(look.group, 15);
+        assert_eq!(look.text.size, None);
         assert!(look.by_reads());
         assert!(look.names.len() > 1);
         for kind in Kind::all() {
             let (_, m) = look.draws(kind).unwrap();
-            let name = m.lines.iter().flat_map(|l| &l.items).find_map(|i| match i {
-                Item::Name { ink } => Some(*ink),
-                _ => None,
+            let name = m.lines.iter().find_map(|line| {
+                line.items.iter().find_map(|i| match i {
+                    Item::Name { ink } => Some((*ink, line.size)),
+                    _ => None,
+                })
             });
-            assert_eq!(name, kind.first.then_some(Ink::Author), "{kind:?}");
+            assert_eq!(name, kind.first.then_some((Ink::Author, None)), "{kind:?}");
             let face = left || (!kind.own && !kind.direct);
             assert_eq!(m.face.is_some(), face && kind.last, "{kind:?}");
             if let Some(face) = &m.face {
-                assert_eq!((face.size, face.round, face.y), (33, 50, Align::End));
+                assert_eq!((face.size, face.round, face.y), (32, 25, Align::End));
             }
             let check = if kind.read == Some(true) { Mark::Two } else { Mark::One };
             assert_eq!(m.mark(), kind.own.then_some(check), "{kind:?}");
@@ -154,6 +202,34 @@ fn sides_names_faces_and_checks_follow_the_chat_and_receipt() {
                 let tail = if right { "right" } else { "left" };
                 assert!(m.panels[0].shape.as_ref().unwrap().starts_with(tail));
             }
+        }
+    }
+}
+
+#[test]
+fn the_outer_edges_match_in_a_scrolling_feed() {
+    // Measure to the avatar when present, otherwise to the tip of the tail.
+    let fixed = |columns: &[Column]| -> u8 {
+        columns
+            .iter()
+            .map(|c| match c {
+                Column::Px(n) => *n,
+                _ => panic!("a flexible outer margin"),
+            })
+            .sum()
+    };
+    for left in [false, true] {
+        let look = layout(left);
+        for k in Kind::all().filter(|k| k.last && k.content != Content::Pictures) {
+            let (_, m) = look.draws(k).unwrap();
+            let [from, to] = m.panels[0].cell.across.map(usize::from);
+            let edge = if k.own && !left {
+                fixed(&m.columns[to..]) + 20
+            } else {
+                let first = m.face.as_ref().map_or(from, |f| usize::from(f.cell.across[0]));
+                fixed(&m.columns[..first])
+            };
+            assert_eq!(edge, 28, "{k:?}");
         }
     }
 }

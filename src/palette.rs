@@ -18,9 +18,29 @@ pub struct Palette {
 impl Palette {
     pub fn new(theme: &Theme, gradient: bool) -> Self {
         let pair = |day, night| Color::rgb(if theme.dark { night } else { day });
-        // The host supplies the selected theme in both modes. Keep the hue in the read
-        // marks as well, even when the bubble itself has to be toned down for contrast.
-        let own = theme.accent;
+        // A neutral shade below the chat in dark mode and just off white in light mode.
+        let theirs = pair(0xf5f5f5, 0x111111);
+        // Light accents can be almost white themselves. Use the strongest tint Mostik
+        // permits for a tailed bubble as the other end of the range in that case.
+        let own = if theme.dark {
+            if gradient {
+                Ground::new(
+                    [theme.accent.mix(theme.ground, 0.3), theme.accent.mix(theme.main, 0.24)],
+                    180,
+                )
+            } else {
+                theme.accent.into()
+            }
+        } else {
+            let deep = theme
+                .nearest_shape(&theme.main.into(), &[theme.ground])
+                .map_or(theme.accent, |g| g.colors[0]);
+            if gradient {
+                Ground::new([theme.ground.mix(deep, 0.76), deep], 180)
+            } else {
+                theme.ground.mix(deep, 0.9).into()
+            }
+        };
         let tick = if theme.dark {
             theme.main.mix(Color::rgb(0xffffff), 0.48)
         } else {
@@ -36,17 +56,8 @@ impl Palette {
             ]
         };
         Self {
-            own: if gradient {
-                Ground::new([own.mix(theme.ground, 0.3), own.mix(theme.main, 0.24)], 180)
-            } else {
-                own.into()
-            },
-            theirs: if theme.dark {
-                Color::rgb(0x182533)
-            } else {
-                theme.surface
-            }
-            .into(),
+            own,
+            theirs: theirs.into(),
             names: names.map(Color::rgb).into(),
             incoming_time: pair(0xa0acb6, 0x6d7f8f),
             outgoing_time: tick.mix(theme.inks.muted, 0.42),

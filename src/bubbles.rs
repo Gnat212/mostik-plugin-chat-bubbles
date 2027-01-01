@@ -4,15 +4,16 @@
 use mostik_plugin_api::Look;
 use mostik_plugin_api::look::{
     Album, Align, At, Cell, Column, Content, Face, Ink, Item, Kind, Line, Mark, Message, Panel, Part, Row, ShapeDecl,
-    Text,
 };
 
 use crate::palette::Palette;
 
 const WIDTH: u16 = 430;
-const EDGE: u8 = 16;
+// A scrolling feed also has 10 px of right padding and a 10 px scrollbar in Mostik.
+const RIGHT: u8 = 8;
+const LEFT: u8 = RIGHT + 20;
 const TAIL: u8 = 8;
-const FACE: u8 = 33;
+const FACE: u8 = 32;
 const SIDE: u8 = 11;
 const ROUND: u8 = 16;
 const JOINED: u8 = 6;
@@ -20,10 +21,6 @@ const JOINED: u8 = 6;
 pub fn look(palette: &Palette, kinds: &[Kind], left: bool) -> Look {
     Look {
         group: 15,
-        text: Text {
-            mono: false,
-            size: Some(90),
-        },
         names: palette.names.clone(),
         shapes: vec![
             tail(false, true),
@@ -69,22 +66,22 @@ fn columns(right: bool, face: bool, own: bool) -> (Vec<Column>, [u8; 2]) {
     use Column::{Px, Rest, UpTo};
 
     let mut columns = if right {
-        vec![Px(EDGE), Rest(24)]
+        vec![Px(RIGHT + TAIL), Rest(24)]
     } else if face {
-        vec![Px(6), Px(FACE), Px(1), Px(TAIL)]
+        vec![Px(LEFT), Px(FACE), Px(2), Px(TAIL)]
     } else {
-        vec![Px(EDGE - TAIL), Px(TAIL)]
+        vec![Px(LEFT), Px(TAIL)]
     };
     let start = columns.len() as u8;
-    // Keep a single intrinsic track for the image and text. Split the fixed-width badge
-    // tracks to stay below the per-column limit, including AM/PM and check marks.
-    let half = if own { 36 } else { 28 };
-    columns.extend([UpTo(WIDTH - u16::from(half) * 2), Px(half), Px(half)]);
+    // Keep the time legible and allow extra room for AM/PM and receipts. An avatar
+    // leaves only 48 fixed pixels for the badge within Mostik's 128 px grid budget.
+    let badge = if own { 72 } else { 56 };
+    columns.extend([UpTo(WIDTH - badge), Px(48), UpTo(badge - 48)]);
     let end = columns.len() as u8;
     if right {
-        columns.extend([Px(TAIL), Px(EDGE - TAIL)]);
+        columns.extend([Px(TAIL), Px(RIGHT)]);
     } else {
-        columns.push(Rest(if own { 8 } else { 24 }));
+        columns.push(Rest(if face { 10 } else { 24 }));
     }
     (columns, [start, end])
 }
@@ -103,10 +100,10 @@ fn message(palette: &Palette, k: Kind, left: bool) -> Message {
     let named = k.first;
     if named {
         let y = m.row(Row::Fit);
+        // Both the author and the message inherit Mostik's font size.
         m.lines.push(Line {
             at: At::Cell(Cell::of(span, [y, y + 1])),
             items: vec![Item::Name { ink: Ink::Author }],
-            size: Some(14),
             pad: if bare { [0, 0, 2, 0] } else { [5, SIDE, 2, SIDE] },
             gap: 4,
             ..Line::default()
@@ -140,7 +137,7 @@ fn message(palette: &Palette, k: Kind, left: bool) -> Message {
         m.face = Some(Face {
             cell: Cell::of([1, 2], [0, m.rows.len() as u8]),
             size: FACE,
-            round: 50,
+            round: 25, // 8 px at 32 px, as in Mostik's sidebar.
             x: Align::Start,
             y: Align::End,
         });
