@@ -1,0 +1,29 @@
+[package]
+name = "mostik-plugin-chat-bubbles"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A Mostik plugin: messages of Telemost chats in bubbles"
+
+[lib]
+# A WebAssembly module: cargo build --release --target wasm32-unknown-unknown
+crate-type = ["cdylib"]
+
+[dependencies]
+# Looks of messages are in the contract from API 7.
+mostik-plugin-api = { git = "https://github.com/mostik-dev/Mostik", branch = "dev", features = ["guest"] }
+
+[features]
+# A build of one's own with no publisher: Mostik installs it with no signature.
+unsigned = []
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Not part of any other workspace.
+[workspace]
