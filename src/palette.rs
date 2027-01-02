@@ -18,8 +18,8 @@ pub struct Palette {
 impl Palette {
     pub fn new(theme: &Theme, gradient: bool) -> Self {
         let pair = |day, night| Color::rgb(if theme.dark { night } else { day });
-        // A neutral shade below the chat in dark mode and just off white in light mode.
-        let theirs = pair(0xf5f5f5, 0x111111);
+        // Graphite in dark mode, just off white in light mode.
+        let theirs = pair(0xf5f5f5, 0x2a2d30);
         // Light accents can be almost white themselves. Use the strongest tint Mostik
         // permits for a tailed bubble as the other end of the range in that case.
         let own = if theme.dark {

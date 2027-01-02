@@ -107,7 +107,7 @@ fn the_accent_follows_the_theme_even_when_the_mode_stays_the_same() {
 
 /// Mostik's seven sidebar themes. Only Dusk also changes the chat's dark background and inks.
 #[test]
-fn neutral_incoming_bubbles_stand_apart_from_every_rendered_outgoing_shade() {
+fn incoming_bubbles_are_readable_and_distinct_from_themes_and_gradients() {
     let accents = [
         (0x3f5f96, 0x1f2e49),
         (0x5e7230, 0x252d13),
@@ -134,8 +134,10 @@ fn neutral_incoming_bubbles_stand_apart_from_every_rendered_outgoing_shade() {
                 let palette = Palette::new(&theme, gradient);
                 let rendered = |g| theme.nearest_shape(g, &[theme.ground]).unwrap();
                 let incoming = rendered(&palette.theirs).colors[0];
-                let [r, g, b] = incoming.0;
-                assert_eq!((r, g), (g, b));
+                let expected = Color::rgb(if theme.dark { 0x2a2d30 } else { 0xf5f5f5 });
+                assert_eq!(palette.theirs.colors, [expected]);
+                assert!(theme.reads(incoming));
+                assert!(contrast(theme.inks.text.0, incoming.0) >= 9.0);
                 assert!(contrast(incoming.0, theme.ground.0) >= 1.08);
                 let outgoing = rendered(&palette.own);
                 if gradient {
@@ -143,8 +145,14 @@ fn neutral_incoming_bubbles_stand_apart_from_every_rendered_outgoing_shade() {
                     assert_ne!(outgoing.colors[0], outgoing.colors[1]);
                 }
                 for shade in outgoing.shades() {
-                    let ratio = contrast(incoming.0, shade.0);
-                    assert!(ratio >= 1.14, "{main:x} dark={} {shade:?} {ratio}", theme.dark);
+                    if theme.dark {
+                        // Graphite can have the same luminance as a shade of the gradient.
+                        // Check the colour difference even where their brightness matches.
+                        let difference = incoming.0.into_iter().zip(shade.0).map(|(a, b)| a.abs_diff(b));
+                        assert!(difference.max().unwrap() >= 12, "{main:x} {incoming:?} {shade:?}");
+                    } else {
+                        assert!(contrast(incoming.0, shade.0) >= 1.14, "{main:x} {shade:?}");
+                    }
                 }
             }
         }
@@ -229,7 +237,12 @@ fn the_outer_edges_match_in_a_scrolling_feed() {
                 let first = m.face.as_ref().map_or(from, |f| usize::from(f.cell.across[0]));
                 fixed(&m.columns[..first])
             };
-            assert_eq!(edge, 28, "{k:?}");
+            let expected = match (left, k.direct) {
+                (true, _) => 6,
+                (false, true) => 28,
+                (false, false) => 20,
+            };
+            assert_eq!(edge, expected, "{k:?}");
         }
     }
 }
@@ -257,7 +270,7 @@ fn the_thread_button_follows_the_message_edge_in_both_layouts() {
         for kind in Kind::all() {
             let (_, m) = look.draws(kind).unwrap();
             let thread = m.place(Part::Thread).unwrap();
-            let content = m.place(Part::Text).unwrap().cell.across;
+            let content = m.place(Part::Files).unwrap().cell.across;
             if kind.own && !left {
                 assert_eq!(thread.x, Align::End, "{kind:?}");
                 assert_eq!(thread.cell.across[1], content[1]);
@@ -325,20 +338,89 @@ fn pictures_and_stickers_are_unframed_with_a_separate_time_badge() {
 }
 
 #[test]
+fn short_text_sizes_one_column_and_the_name_can_use_the_whole_bubble() {
+    for left in [false, true] {
+        let look = layout(left);
+        for kind in Kind::all().filter(|k| k.content == Content::Words) {
+            let (_, m) = look.draws(kind).unwrap();
+            let text = m.place(Part::Text).unwrap();
+            let [start, end] = text.cell.across;
+            assert_eq!(end, start + 1, "{kind:?}");
+            let Column::UpTo(width) = m.columns[usize::from(start)] else {
+                panic!("text must size its own column");
+            };
+            assert!(width >= 408 + u16::from(text.pad[1] + text.pad[3]), "{kind:?}");
+            if kind.first {
+                let name = m
+                    .lines
+                    .iter()
+                    .find(|l| l.items.iter().any(|i| matches!(i, Item::Name { .. })))
+                    .unwrap();
+                let At::Cell(cell) = name.at else {
+                    panic!("missing author cell")
+                };
+                assert_eq!(cell.across, m.place(Part::Files).unwrap().cell.across);
+                assert_eq!(name.pad[3], text.pad[3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn time_and_checks_stay_beside_the_last_line_of_text() {
+    for left in [false, true] {
+        let look = layout(left);
+        for kind in Kind::all().filter(|k| k.content == Content::Words) {
+            let (_, m) = look.draws(kind).unwrap();
+            let text = m.place(Part::Text).unwrap().cell;
+            let stamp = m
+                .lines
+                .iter()
+                .find(|l| l.items.iter().any(|i| matches!(i, Item::Time { .. })))
+                .unwrap();
+            let At::Cell(clock) = stamp.at else {
+                panic!("a floating clock can wrap on its own")
+            };
+            assert_eq!(clock.down, text.down);
+            assert_eq!(clock.across[0], text.across[1]);
+            assert_eq!(clock.across[1], m.place(Part::Files).unwrap().cell.across[1]);
+            assert_eq!((stamp.x, stamp.y), (Align::End, Align::End));
+            assert_eq!(stamp.items.iter().any(|i| matches!(i, Item::Check { .. })), kind.own);
+            assert!(m.panels[0].cell.meets(clock));
+            // Allow for "11:59 AM" in Mostik's font and its 14 px receipt icon.
+            let [from, to] = clock.across.map(usize::from);
+            let room: u16 = m.columns[from..to]
+                .iter()
+                .map(|column| match column {
+                    Column::Px(n) => u16::from(*n),
+                    Column::UpTo(n) => *n,
+                    Column::Rest(_) => panic!("a clock cannot take the rest of the feed"),
+                })
+                .sum();
+            let time = match stamp.size {
+                Some(13) => 57,
+                Some(11) => 48,
+                _ => panic!("check the clock width for this font size"),
+            };
+            let receipt = if kind.own { 14 + stamp.gap } else { 0 };
+            assert!(
+                room >= u16::from(time + receipt + stamp.pad[1] + stamp.pad[3]),
+                "{kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_caption_and_its_photo_share_a_bubble_and_keep_the_controls_below() {
     for own in [true, false] {
         let m = drawn(alone(own, None));
         let files = m.place(Part::Files).unwrap();
         let text = m.place(Part::Text).unwrap();
-        assert_eq!(files.cell.across, text.cell.across);
+        assert_eq!(files.cell.across[0], text.cell.across[0]);
         assert_eq!((files.pad[3], files.pad[1]), (0, 0));
-        assert_eq!((text.pad[3], text.pad[1]), (11, 11));
+        assert_eq!((text.pad[3], text.pad[1]), (if own { 11 } else { 9 }, 0));
         assert!(m.panels[0].cell.meets(files.cell) && m.panels[0].cell.meets(text.cell));
-        assert!(
-            m.lines
-                .iter()
-                .any(|l| l.at == At::Tail && l.items.iter().any(|i| matches!(i, Item::Time { .. })))
-        );
         let order = [Part::Quote, Part::Files, Part::Text, Part::Reactions, Part::Thread];
         let rows = order.map(|part| m.place(part).unwrap().cell.down);
         assert!(rows.windows(2).all(|pair| pair[0][1] <= pair[1][0]));

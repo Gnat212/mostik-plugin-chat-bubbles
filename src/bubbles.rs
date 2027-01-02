@@ -8,13 +8,13 @@ use mostik_plugin_api::look::{
 
 use crate::palette::Palette;
 
-const WIDTH: u16 = 430;
-// A scrolling feed also has 10 px of right padding and a 10 px scrollbar in Mostik.
-const RIGHT: u8 = 8;
-const LEFT: u8 = RIGHT + 20;
+const ALBUM_WIDTH: u16 = 430;
+const TEXT_WIDTH: u16 = 408;
 const TAIL: u8 = 8;
 const FACE: u8 = 32;
 const SIDE: u8 = 11;
+// A scrolling feed also has 10 px of right padding and a 10 px scrollbar in Mostik.
+const SCROLL: u8 = 20;
 const ROUND: u8 = 16;
 const JOINED: u8 = 6;
 
@@ -37,7 +37,7 @@ pub fn look(palette: &Palette, kinds: &[Kind], left: bool) -> Look {
 /// In larger albums a six-column grid fits rows of two and three without holes.
 fn albums() -> Vec<Album> {
     let grid = |columns, high, tiles: &[[u8; 2]]| Album {
-        width: WIDTH,
+        width: ALBUM_WIDTH,
         columns,
         high,
         gap: 4,
@@ -62,36 +62,48 @@ fn albums() -> Vec<Album> {
 
 /// A single grid for every message of an author, including uncaptioned media. The thread
 /// uses the flexible column, so Mostik checks that continuations keep their exact alignment.
-fn columns(right: bool, face: bool, own: bool) -> (Vec<Column>, [u8; 2]) {
+fn columns(k: Kind, left: bool, side: u8) -> (Vec<Column>, [u8; 2]) {
     use Column::{Px, Rest, UpTo};
 
-    let mut columns = if right {
-        vec![Px(RIGHT + TAIL), Rest(24)]
-    } else if face {
-        vec![Px(LEFT), Px(FACE), Px(2), Px(TAIL)]
+    // Keep both outer edges level. The avatar, clock, margins and text padding
+    // together can take at most 128 px, even with checks in the all-left layout.
+    let edge = if k.direct { 8 } else { 0 };
+    let (mut columns, fixed, extra) = if left {
+        (vec![Px(6), Px(FACE), Px(TAIL)], if k.own { 59 } else { 43 }, 14)
+    } else if k.own {
+        (vec![Rest(10)], 68, 23)
+    } else if k.direct {
+        (vec![Px(SCROLL + edge), Px(TAIL)], 56, 19)
     } else {
-        vec![Px(LEFT), Px(TAIL)]
+        (vec![Px(SCROLL), Px(FACE), Px(2), Px(TAIL)], 43, 14)
     };
     let start = columns.len() as u8;
-    // Keep the time legible and allow extra room for AM/PM and receipts. An avatar
-    // leaves only 48 fixed pixels for the badge within Mostik's 128 px grid budget.
-    let badge = if own { 72 } else { 56 };
-    columns.extend([UpTo(WIDTH - badge), Px(48), UpTo(badge - 48)]);
+    // Spanning multiple fit-content tracks can make WebKit wrap text well before
+    // its natural width. Give it one track, keeping its old limit before the clock.
+    // Split the clock minimum (48 px per fixed track at most) and let it grow for AM/PM.
+    let half = fixed / 2;
+    columns.extend([
+        UpTo(TEXT_WIDTH + u16::from(side)),
+        Px(half),
+        Px(fixed - half),
+        UpTo(extra),
+    ]);
     let end = columns.len() as u8;
-    if right {
-        columns.extend([Px(TAIL), Px(RIGHT)]);
+    if k.own && !left {
+        columns.extend([Px(TAIL), Px(edge)]);
     } else {
-        columns.push(Rest(if face { 10 } else { 24 }));
+        columns.push(Rest(if k.direct && !left { 6 } else { 0 }));
     }
     (columns, [start, end])
 }
 
-/// Files above text share its width. Insets belong to the individual parts so the picture
-/// reaches the top and sides of a captioned bubble even when no name or quote is present.
+/// The name and files span both the text and the clock. Insets belong to individual parts
+/// so a picture can reach the edges of a captioned bubble.
 fn message(palette: &Palette, k: Kind, left: bool) -> Message {
     let right = k.own && !left;
     let face = left || (!k.own && !k.direct);
-    let (columns, span) = columns(right, face, k.own);
+    let side = if face { 9 } else { SIDE };
+    let (columns, span @ [start, end]) = columns(k, left, side);
     let mut m = Message::new(columns);
     m.space = [if k.first { 6 } else { 0 }, 2];
     let bare = k.content == Content::Pictures;
@@ -104,29 +116,27 @@ fn message(palette: &Palette, k: Kind, left: bool) -> Message {
         m.lines.push(Line {
             at: At::Cell(Cell::of(span, [y, y + 1])),
             items: vec![Item::Name { ink: Ink::Author }],
-            pad: if bare { [0, 0, 2, 0] } else { [5, SIDE, 2, SIDE] },
+            pad: if bare { [0, 0, 2, 0] } else { [5, side, 2, side] },
             gap: 4,
             ..Line::default()
         });
     }
 
     m.stack(
-        &[
-            Part::Marks,
-            Part::Quote,
-            Part::Files,
-            Part::Voice,
-            Part::Forwarded,
-            Part::Text,
-        ],
+        &[Part::Marks, Part::Quote, Part::Files, Part::Voice, Part::Forwarded],
         span,
         0,
     );
-    let mut time = stamp(palette, k);
-    if bare {
-        media_badge(&mut m, palette, &mut time, span);
-    }
-    m.lines.push(time);
+    // Unlike At::Tail, a clock in the same grid row cannot wrap below the last word.
+    let y = m.rows.len() as u8;
+    m.stack(&[Part::Text], [start, start + 1], 0);
+    let clock = [start + 1, end];
+    let cell = if bare {
+        media_badge(&mut m, palette, clock)
+    } else {
+        Cell::of(clock, [y, y + 1])
+    };
+    m.lines.push(stamp(palette, k, face, cell));
     m.stack(&[Part::Reactions], span, 0);
 
     if !bare {
@@ -144,7 +154,7 @@ fn message(palette: &Palette, k: Kind, left: bool) -> Message {
     }
     // Include the flexible track so swapping the label on hover cannot resize the bubble.
     // Only the grid area spans the chat. The right-hand button hugs the message edge.
-    let thread = if right { [1, span[1]] } else { [span[0], span[1] + 1] };
+    let thread = if right { [0, end] } else { [start, end + 1] };
     m.stack(&[Part::Thread], thread, 0);
 
     // Empty parts take no space. Mostik uses the Voice slot for stickers. Files must stretch
@@ -156,12 +166,12 @@ fn message(palette: &Palette, k: Kind, left: bool) -> Message {
             place.x = Align::End;
         }
         place.pad = match place.part {
-            Part::Marks | Part::Quote => [top, SIDE, if named { 4 } else { 2 }, SIDE],
+            Part::Marks | Part::Quote => [top, side, if named { 4 } else { 2 }, side],
             Part::Files => [0, 0, caption_gap, 0],
             Part::Voice => [top, 0, caption_gap, 0],
-            Part::Forwarded => [top, SIDE, caption_gap, SIDE],
-            Part::Text => [if k.content == Content::Words { top } else { 0 }, SIDE, 0, SIDE],
-            Part::Reactions => [4, SIDE, 0, SIDE],
+            Part::Forwarded => [top, side, caption_gap, side],
+            Part::Text => [if k.content == Content::Words { top } else { 0 }, 0, 0, side],
+            Part::Reactions => [4, side, 0, side],
             Part::Thread => [2, 0, 0, 0],
         };
     }
@@ -171,20 +181,17 @@ fn message(palette: &Palette, k: Kind, left: bool) -> Message {
 
 /// API 7 forbids overlaying a line on a picture. Put it immediately below the lower right
 /// corner instead, with a background just under the time and checks.
-fn media_badge(m: &mut Message, palette: &Palette, time: &mut Line, [start, end]: [u8; 2]) {
+fn media_badge(m: &mut Message, palette: &Palette, clock: [u8; 2]) -> Cell {
     m.row(Row::Px(1));
     let y = m.row(Row::Fit);
-    let cell = Cell::of([start + 1, end], [y, y + 1]);
-    time.at = At::Cell(cell);
-    time.pad = [1, 3, 1, 3];
-    time.x = Align::Middle;
-    time.size = Some(11);
+    let cell = Cell::of(clock, [y, y + 1]);
     m.panels.push(Panel {
         cell,
         fill: Some(palette.badge.into()),
         round: [10; 4],
         ..Panel::default()
     });
+    cell
 }
 
 fn bubble(palette: &Palette, k: Kind, right: bool, [start, end]: [u8; 2], height: u8) -> Panel {
@@ -253,8 +260,8 @@ fn tail(right: bool, first: bool) -> ShapeDecl {
     }
 }
 
-/// The time floats on the last line, including on captions. A receipt never changes its width.
-fn stamp(palette: &Palette, k: Kind) -> Line {
+/// The clock sits beside the last line, including on captions. Both marks take the same width.
+fn stamp(palette: &Palette, k: Kind, face: bool, cell: Cell) -> Line {
     let mut items = vec![Item::Time {
         ink: Ink::Of(if k.own {
             palette.outgoing_time
@@ -269,12 +276,20 @@ fn stamp(palette: &Palette, k: Kind) -> Line {
             ink: Ink::Of(palette.tick),
         });
     }
+    let (x, pad, size) = if k.content == Content::Pictures {
+        (Align::Middle, [1, 3, 1, 3], 11)
+    } else if face {
+        (Align::End, [0, 6, 0, 3], 11)
+    } else {
+        (Align::End, [0, 9, 0, 8], 13)
+    };
     Line {
         items,
-        at: At::Tail,
-        gap: 3,
-        pad: [3, 0, 0, 10],
-        size: Some(13),
-        ..Line::default()
+        at: At::Cell(cell),
+        x,
+        y: Align::End,
+        gap: if face { 2 } else { 3 },
+        pad,
+        size: Some(size),
     }
 }
